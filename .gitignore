@@ -1,0 +1,23 @@
+# --- 第三方课程资料，不公开分发 ---
+*.pdf
+project_1_freefall_verification/resources/
+# 该动画渲染的是第三方 XG 机器人模型
+project_1_freefall_verification/freefall_animation.gif
+
+# --- 训练产物 / 大文件 ---
+logs/
+runs/
+*.mp4
+*.usd
+outputs/
+checkpoints/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+*.egg-info/
+.venv/
+
+# --- 系统 ---
+.DS_Store
