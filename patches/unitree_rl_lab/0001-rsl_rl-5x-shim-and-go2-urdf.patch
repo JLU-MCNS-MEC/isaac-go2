@@ -1,0 +1,165 @@
+diff --git a/scripts/rsl_rl/play.py b/scripts/rsl_rl/play.py
+index fd5ff85..5348ef8 100644
+--- a/scripts/rsl_rl/play.py
++++ b/scripts/rsl_rl/play.py
+@@ -56,8 +56,18 @@ import isaaclab_tasks  # noqa: F401
+ from isaaclab.envs import DirectMARLEnv, multi_agent_to_single_agent
+ from isaaclab.utils.assets import retrieve_file_path
+ from isaaclab.utils.dict import print_dict
+-from isaaclab.utils.pretrained_checkpoint import get_published_pretrained_checkpoint
+-from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper, export_policy_as_jit, export_policy_as_onnx
++try:  # not present in Isaac Lab 2.3.x; only needed for --use_pretrained_checkpoint
++    from isaaclab.utils.pretrained_checkpoint import get_published_pretrained_checkpoint
++except ImportError:  # pragma: no cover
++    get_published_pretrained_checkpoint = None
++from isaaclab_rl.rsl_rl import (
++    RslRlOnPolicyRunnerCfg,
++    RslRlVecEnvWrapper,
++    export_policy_as_jit,
++    export_policy_as_onnx,
++    handle_deprecated_rsl_rl_cfg,
++)
++from importlib import metadata as _md
+ from isaaclab_tasks.utils import get_checkpoint_path
+ 
+ import unitree_rl_lab.tasks  # noqa: F401
+@@ -81,6 +91,11 @@ def main():
+     log_root_path = os.path.abspath(log_root_path)
+     print(f"[INFO] Loading experiment from directory: {log_root_path}")
+     if args_cli.use_pretrained_checkpoint:
++        if get_published_pretrained_checkpoint is None:
++            raise RuntimeError(
++                "--use_pretrained_checkpoint needs isaaclab.utils.pretrained_checkpoint, "
++                "which Isaac Lab 2.3.x does not ship. Pass --checkpoint <path> instead."
++            )
+         resume_path = get_published_pretrained_checkpoint("rsl_rl", args_cli.task)
+         if not resume_path:
+             print("[INFO] Unfortunately a pre-trained checkpoint is currently unavailable for this task.")
+@@ -116,6 +131,9 @@ def main():
+ 
+     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
+     # load previously trained model
++    # rsl-rl 5.x expects actor/critic cfg with class_name; unitree_rl_lab ships the older
++    # RslRlPpoActorCriticCfg schema. Isaac Lab converts it via this shim; apply it here too.
++    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, _md.version("rsl-rl-lib"))
+     if not hasattr(agent_cfg, "class_name") or agent_cfg.class_name == "OnPolicyRunner":
+         runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
+     elif agent_cfg.class_name == "DistillationRunner":
+@@ -129,27 +147,26 @@ def main():
+     # obtain the trained policy for inference
+     policy = runner.get_inference_policy(device=env.unwrapped.device)
+ 
+-    # extract the neural network module
+-    # we do this in a try-except to maintain backwards compatibility.
+-    try:
+-        # version 2.3 onwards
+-        policy_nn = runner.alg.policy
+-    except AttributeError:
+-        # version 2.2 and below
+-        policy_nn = runner.alg.actor_critic
+-
+-    # extract the normalizer
+-    if hasattr(policy_nn, "actor_obs_normalizer"):
+-        normalizer = policy_nn.actor_obs_normalizer
+-    elif hasattr(policy_nn, "student_obs_normalizer"):
+-        normalizer = policy_nn.student_obs_normalizer
+-    else:
+-        normalizer = None
+-
+     # export policy to onnx/jit
+     export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
+-    export_policy_as_jit(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.pt")
+-    export_policy_as_onnx(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.onnx")
++    if hasattr(runner, "export_policy_to_jit"):
++        # rsl-rl >= 4.0: the runner owns the export (and handles obs groups / normalizer)
++        runner.export_policy_to_jit(path=export_model_dir, filename="policy.pt")
++        runner.export_policy_to_onnx(path=export_model_dir, filename="policy.onnx")
++    else:
++        # older rsl-rl: pull the network out by hand
++        try:
++            policy_nn = runner.alg.policy
++        except AttributeError:
++            policy_nn = runner.alg.actor_critic
++        if hasattr(policy_nn, "actor_obs_normalizer"):
++            normalizer = policy_nn.actor_obs_normalizer
++        elif hasattr(policy_nn, "student_obs_normalizer"):
++            normalizer = policy_nn.student_obs_normalizer
++        else:
++            normalizer = None
++        export_policy_as_jit(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.pt")
++        export_policy_as_onnx(policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.onnx")
+ 
+     dt = env.unwrapped.step_dt
+ 
+diff --git a/scripts/rsl_rl/train.py b/scripts/rsl_rl/train.py
+index 28dae91..ffb6951 100644
+--- a/scripts/rsl_rl/train.py
++++ b/scripts/rsl_rl/train.py
+@@ -104,7 +104,8 @@ from isaaclab.envs import (
+ )
+ from isaaclab.utils.dict import print_dict
+ from isaaclab.utils.io import dump_yaml
+-from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper
++from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
++from importlib import metadata as _md
+ from isaaclab_tasks.utils import get_checkpoint_path
+ from isaaclab_tasks.utils.hydra import hydra_task_config
+ 
+@@ -181,6 +182,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
+     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+ 
+     # create runner from rsl-rl
++    # rsl-rl 5.x expects actor/critic cfg with class_name; unitree_rl_lab ships the older
++    # RslRlPpoActorCriticCfg schema. Isaac Lab converts it via this shim; apply it here too.
++    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, _md.version("rsl-rl-lib"))
+     runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device)
+     # write git state to logs
+     runner.add_git_repo_to_log(__file__)
+diff --git a/source/unitree_rl_lab/unitree_rl_lab/assets/robots/unitree.py b/source/unitree_rl_lab/unitree_rl_lab/assets/robots/unitree.py
+index e78413a..c64d8b4 100644
+--- a/source/unitree_rl_lab/unitree_rl_lab/assets/robots/unitree.py
++++ b/source/unitree_rl_lab/unitree_rl_lab/assets/robots/unitree.py
+@@ -17,8 +17,8 @@ from isaaclab.utils import configclass
+ 
+ from unitree_rl_lab.assets.robots import unitree_actuators
+ 
+-UNITREE_MODEL_DIR = "path/to/unitree_model"  # Replace with the actual path to your unitree_model directory
+-UNITREE_ROS_DIR = "path/to/unitree_ros"  # Replace with the actual path to your unitree_ros package
++UNITREE_MODEL_DIR = "<PATH_TO>/unitree_model"  # Replace with the actual path to your unitree_model directory
++UNITREE_ROS_DIR = "<PATH_TO>/unitree_ros"  # Replace with the actual path to your unitree_ros package
+ 
+ 
+ @configclass
+@@ -93,11 +93,8 @@ class UnitreeUrdfFileCfg(sim_utils.UrdfFileCfg):
+ """ Configuration for the Unitree robots."""
+ 
+ UNITREE_GO2_CFG = UnitreeArticulationCfg(
+-    # spawn=UnitreeUrdfFileCfg(
+-    #     asset_path=f"{UNITREE_ROS_DIR}/robots/go2_description/urdf/go2_description.urdf",
+-    # ),
+-    spawn=UnitreeUsdFileCfg(
+-        usd_path=f"{UNITREE_MODEL_DIR}/Go2/usd/go2.usd",
++    spawn=UnitreeUrdfFileCfg(
++        asset_path=f"{UNITREE_ROS_DIR}/robots/go2_description/urdf/go2_description.urdf",
+     ),
+     init_state=ArticulationCfg.InitialStateCfg(
+         pos=(0.0, 0.0, 0.4),
+diff --git a/source/unitree_rl_lab/unitree_rl_lab/tasks/locomotion/robots/go2/__init__.py b/source/unitree_rl_lab/unitree_rl_lab/tasks/locomotion/robots/go2/__init__.py
+index 0bc22a3..7ec5119 100644
+--- a/source/unitree_rl_lab/unitree_rl_lab/tasks/locomotion/robots/go2/__init__.py
++++ b/source/unitree_rl_lab/unitree_rl_lab/tasks/locomotion/robots/go2/__init__.py
+@@ -10,3 +10,14 @@ gym.register(
+         "rsl_rl_cfg_entry_point": f"unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:BasePPORunnerCfg",
+     },
+ )
++
++gym.register(
++    id="Unitree-Go2-Velocity-Stairs",
++    entry_point="isaaclab.envs:ManagerBasedRLEnv",
++    disable_env_checker=True,
++    kwargs={
++        "env_cfg_entry_point": f"{__name__}.velocity_stairs_env_cfg:RobotStairsEnvCfg",
++        "play_env_cfg_entry_point": f"{__name__}.velocity_stairs_env_cfg:RobotStairsPlayEnvCfg",
++        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:BasePPORunnerCfg",
++    },
++)
