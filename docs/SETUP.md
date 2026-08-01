@@ -133,17 +133,41 @@ unitree_rl_lab 用旧的 `RslRlPpoActorCriticCfg` 写法，而环境里是 rsl-r
 
 修完后 `play.py` 实测可以正常导出 `policy.pt` / `policy.onnx` 并录制视频。
 
+### 坑 8：速度指令课程会锁死，整轮训练白跑
+
+`mdp/curriculums.py` 的 `lin_vel_cmd_levels` 有可能让 `Curriculum/lin_vel_cmd_levels`
+永久停在初始的 `0.1000`，机器狗全程只被要求走 ±0.1 m/s。此时 `error_vel_xy` 虚低到 0.15，
+看起来比正常训练还好，而 `Curriculum/terrain_levels` 会跟着永久锁死在 0。
+机制和修复见 [FINDINGS.md 第 3 节](FINDINGS.md)。
+
+**训练开始后必查**：`lin_vel_cmd_levels` 是否在涨。正常情况约每 42 迭代 +0.1。
+
 应用补丁：
 
 ```bash
 cd ~/Workspace/unitree_rl_lab
 git apply ~/Workspace/unitee-sim/patches/unitree_rl_lab/0001-rsl_rl-5x-shim-and-go2-urdf.patch
-cp ~/Workspace/unitee-sim/patches/unitree_rl_lab/velocity_stairs_env_cfg.py \
-   source/unitree_rl_lab/unitree_rl_lab/tasks/locomotion/robots/go2/
+
+P=~/Workspace/unitee-sim/patches/unitree_rl_lab
+G=source/unitree_rl_lab/unitree_rl_lab/tasks/locomotion/robots/go2
+# 课程修复 + 台阶任务 + 师生蒸馏任务
+cp $P/curriculum_fix.py $P/velocity_stairs_env_cfg.py \
+   $P/velocity_stairs_teacher_env_cfg.py $P/agents_stairs.py $G/
+cp $P/go2_tasks__init__.py $G/__init__.py     # 注册三个任务
+# 统一评测脚本
+cp $P/eval_protocol.py scripts/rsl_rl/
 ```
 
-台阶任务还需要在 `.../robots/go2/__init__.py` 里注册 `Unitree-Go2-Velocity-Stairs`，
-补丁里已包含。
+注册出来的任务：
+
+| 任务 ID | 用途 |
+|---|---|
+| `Unitree-Go2-Velocity` | 宇树原版平地 |
+| `Unitree-Go2-Velocity-Stairs` | 台阶，盲策略 |
+| `Unitree-Go2-Velocity-Stairs-TS` | 台阶，阶段一特权教师 / 阶段二蒸馏共用 |
+
+`go2_tasks__init__.py` 会覆盖 `__init__.py`，它包含宇树原有的 `Unitree-Go2-Velocity`
+注册，不会丢东西。
 
 ---
 
@@ -155,7 +179,7 @@ pip install -r project_1_freefall_verification/requirements.txt
 pip install "mujoco==3.2.7"        # 见下
 ```
 
-### 坑 8：mujoco 必须锁 3.2.7
+### 坑 9：mujoco 必须锁 3.2.7
 
 MuJoCo ≥3.3 把 `data.qM` 改名成 `data.M`，`mj_fullM` 签名也从
 `mj_fullM(model, M, data.qM)` 变成 `mj_fullM(model, data, dst)`。

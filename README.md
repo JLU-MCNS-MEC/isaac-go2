@@ -11,17 +11,27 @@ Unitree Go2 四足机器人仿真验证记录。两部分内容：
 
 ## 当前状态
 
-| 场景 | 配置来源 | 速度跟踪误差 | 结论 |
-|---|---|---|---|
-| 平地 | 通用 velocity 任务（300 迭代） | 1.354 m/s | 不通过，蜷缩不走 |
-| 翻越障碍 | 通用 rough 任务（1500 迭代） | 0.372 m/s | **通过**，实际 0.78 / 指令 0.80 m/s |
-| 爬台阶 | 通用 rough 任务（1500 迭代） | 0.709 m/s | 不通过，卡在台阶立面 |
-| 平地（重训） | unitree_rl_lab 官方配置 | 进行中 | — |
-| 爬台阶（重训） | 官方配置 + 台阶地形 | 进行中 | — |
+统一评测（指令强制 0.8 m/s 前进、课程与观测噪声关闭、20 秒、报中位数）：
 
-**判据说明**：只看 `Metrics/base_velocity/error_vel_xy`（越小越好，指令范围 ±1 m/s）。
-平均回报和存活步数都会骗人——蜷在地上的机器狗不触发 `base_contact` 终止，存活步数照样接近
-1000 步，回报也是正数。详见 [docs/FINDINGS.md](docs/FINDINGS.md)。
+| 场景 | 配置来源 | 实际 vx | 净位移 | 离地高 | 结论 |
+|---|---|---|---|---|---|
+| 平地 | unitree_rl_lab 官方（3000 迭代） | **0.755** | **14.81 m** | 0.335 m | **通过** |
+| 翻越障碍 | 通用 rough 任务（1500 迭代） | 0.78 | — | — | **通过**，地形等级 5.92/9 |
+| 爬台阶 | 官方配置 + 仅开台阶地形（3000 迭代） | 0.254 | 1.42 m | 0.334 m | 不通过，走到第一级立面停住 |
+| 爬台阶 | + Isaac Lab rough 奖励（教师/盲基线） | 进行中 | — | — | — |
+| 爬台阶 | + 教师→盲学生蒸馏 | 待启动 | — | — | — |
+
+早期用通用配置训的平地（300 迭代，误差 1.354）和台阶（1500 迭代，误差 0.709）都不通过，
+已被上面的重训取代。
+
+**判据说明**：训练日志里的 `Metrics/base_velocity/error_vel_xy` **只能在同一次训练内部比较**——
+它是在"课程恰好走到的指令范围 + 恰好停留的地形等级"上测的，课程卡住的那次反而因为在考简单
+卷子而看起来更好。跨配置比较必须用统一评测脚本
+（[patches/unitree_rl_lab/eval_protocol.py](patches/unitree_rl_lab/eval_protocol.py)）。
+
+平均回报和存活步数则完全会骗人——蜷在地上的机器狗不触发 `base_contact` 终止，存活步数照样
+接近 1000 步，回报也是正数；直立率 100% 同样不代表在走。详见
+[docs/FINDINGS.md](docs/FINDINGS.md)。
 
 ---
 
@@ -34,7 +44,14 @@ Unitree Go2 四足机器人仿真验证记录。两部分内容：
 │   └── go2_report.html       三场景验证报告（可直接用浏览器打开，内嵌录像）
 ├── patches/
 │   ├── isaaclab/             Isaac Lab 的辅助脚本（跟随相机回放、观测探针）
-│   └── unitree_rl_lab/       让官方包在 Isaac Lab 2.3.2 上跑起来的补丁 + 台阶任务
+│   └── unitree_rl_lab/
+│       ├── 0001-*.patch                    让官方包在 Isaac Lab 2.3.2 上跑起来
+│       ├── curriculum_fix.py               修速度指令课程锁死的 bug
+│       ├── velocity_stairs_env_cfg.py      台阶任务（盲策略）
+│       ├── velocity_stairs_teacher_env_cfg.py  台阶师生任务（多一个 height 观测组）
+│       ├── agents_stairs.py                教师 PPO / 蒸馏两套 runner 配置
+│       ├── go2_tasks__init__.py            三个任务的 gym 注册
+│       └── eval_protocol.py                统一评测脚本
 └── project_1_freefall_verification/   MuJoCo 自由落体验证
 ```
 
@@ -65,3 +82,41 @@ python scripts/rsl_rl/train.py --task Unitree-Go2-Velocity --headless \
 
 > **RTX 50 系必读**：那两个 `multiGpu` 参数不能省。不加的话首次运行会卡死在
 > `sim.reset()` 超过 30 分钟。原因见 [docs/FINDINGS.md](docs/FINDINGS.md)。
+
+训练开始后先确认课程没锁死（`lin_vel_cmd_levels` 应约每 42 迭代 +0.1，见 SETUP 坑 8）：
+
+```bash
+grep -oE 'lin_vel_cmd_levels: *[0-9.]+' train.log | tail -5
+```
+
+评测（不要用训练日志里的 `error_vel_xy` 做跨配置比较）：
+
+```bash
+python scripts/rsl_rl/eval_protocol.py --task Unitree-Go2-Velocity-Stairs --headless \
+  --num_envs 400 --vx 0.8 --rows 10 --tag stairs \
+  --checkpoint logs/rsl_rl/<run>/model_2999.pt \
+  --kit_args "--/renderer/multiGpu/enabled=false --/renderer/multiGpu/autoEnable=false"
+```
+
+按台阶高度分档输出 vx / 净位移 / 路径 / 离地高 / 直立率 / 存活率，并写一份 json。
+
+## 台阶方案：特权教师 → 盲学生蒸馏
+
+台阶用两阶段方案，思路来自 [CTS (arXiv:2405.10830)](https://arxiv.org/abs/2405.10830)。
+CTS 本身没开源，但它对标的那套两阶段基线 Isaac Lab 已内置（`DistillationRunner`）。
+一个环境两个阶段，靠 `obs_groups` 切换谁看得见什么：
+
+```
+阶段一 教师PPO   {"actor":   ["policy","height"], "critic": ["policy","height"]}
+阶段二 蒸馏      {"student": ["policy"],          "teacher": ["policy","height"]}
+```
+
+| 观测组 | 维度 | 谁看 |
+|---|---|---|
+| `policy` | 45 | 学生（实机真实拥有的本体感觉） |
+| `height` | 187 | 只有老师 |
+| `critic` | 247 | 评论家 |
+
+学生用 LSTM（`rnn_hidden_dim=256`）承担时序记忆，所以不需要手工帧堆叠。
+教师的 checkpoint 直接喂给蒸馏即可——`Distillation.load_state_dict` 会用
+`teacher_state_dict or actor_state_dict` 兜底。
