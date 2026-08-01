@@ -231,6 +231,26 @@
 
 <div class="wrap">
 
+  <aside style="margin:0 0 32px;padding:18px 20px;border:1px solid var(--rule);border-left:4px solid #b4531f;background:color-mix(in oklab, #b4531f 6%, transparent);border-radius:4px;">
+    <p style="margin:0 0 8px;font-family:var(--mono);font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:#b4531f;">本页已过时 · 2026-08-01 修订</p>
+    <p style="margin:0 0 10px;">
+      下文的结论基于早期训练结果，其中<strong>平地一节已被推翻</strong>：用宇树官方配置重训 3000 迭代后，
+      平地实测前进速度 0.755 m/s（指令 0.8）、净位移 14.81 m，是<strong>通过</strong>的，
+      不是本页所写的「蜷缩不走」。本页嵌入的录像拍的是旧的退化策略。
+    </p>
+    <p style="margin:0 0 10px;">
+      台阶一节按难度分档的表格<strong>不可用</strong>：当时地形生成器的 <code>curriculum</code> 是
+      <code>False</code>，每块地形难度随机采样，行号不代表难度，所以「各难度表现一致」是随机难度下的
+      预期结果，不能据此推断能力上限。
+    </p>
+    <p style="margin:0;">
+      当前结论请看
+      <a href="https://github.com/qiaoxu123/unitee-sim#readme">README</a> 与
+      <a href="https://github.com/qiaoxu123/unitee-sim/blob/main/docs/FINDINGS.md">FINDINGS.md</a>。
+      台阶正在重训，完成后本页会整体重做。
+    </p>
+  </aside>
+
   <header class="masthead">
     <div class="eyebrow">Unitree Go2 · Isaac Lab 2.3.2 · 三场景验证</div>
     <h1>平地、越障、爬台阶<br>三场景仿真测试报告</h1>
