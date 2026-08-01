@@ -131,6 +131,41 @@ env_cfg.observations.policy.enable_corruption = False
 
 同时要分别看离地高度和直立率——Go2 正常站立约 0.32 m，掉到 0.10–0.13 m 就是趴着了。
 
+### 坑：地形生成器的 `curriculum` 默认是 `False`，地形等级会变成一个假指标
+
+`TerrainGeneratorCfg.curriculum` 默认 **False**，此时每块地形的难度是**随机采样**的，
+行号不再代表难度。于是 `Curriculum/terrain_levels`（行号均值）毫无意义——"0 级"可能就是
+0.23 m 的台阶，被降级的机器人落在随机难度上，升级变成一直输的抛硬币。
+
+宇树的 `RobotEnvCfg.__post_init__` 里确实有自动打开的逻辑：
+
+```python
+if getattr(self.curriculum, "terrain_levels", None) is not None:
+    self.scene.terrain.terrain_generator.curriculum = True
+```
+
+但**它跑在子类替换地形生成器之前**，所以标志落在了被丢弃的 `COBBLESTONE_ROAD_CFG` 上。
+子类里这样写就中招：
+
+```python
+def __post_init__(self):
+    super().__post_init__()                       # 给旧生成器设了 True
+    self.scene.terrain.terrain_generator = MY_CFG  # 然后整个扔掉，MY_CFG 还是默认 False
+```
+
+**要在生成器 cfg 里直接写 `curriculum=True`**，与调用顺序无关。同迭代实测差异：
+
+| 迭代 | curriculum=False | curriculum=True |
+|---|---|---|
+| 450 | 0.0015 | **0.0229** |
+| 550 | 0.0024 | **0.0743** |
+| 601 | 0.0029 | **0.1513** |
+
+601 迭代差 53 倍。False 的那次从第 250 迭代压在 0，到 815 迭代只爬到 0.0098。
+
+这个坑还会**污染评测报告**：按难度分档的表格只在 `curriculum=True` 时有意义。
+`curriculum=False` 下各行数字接近是随机难度的预期结果，不能据此推断"连最矮的台阶也过不去"。
+
 ### 坑：回合最后一步读到的是重置**之后**的状态
 
 回合超时那一步，`env.step()` 内部已经完成了重置，返回的所有 buffer 都是新出生点的状态。
@@ -145,6 +180,17 @@ live = alive & ~dones.bool().flatten()   # 本步存活 且 没有重置
 ```
 
 这个 bug 让我先误判成"机器狗在绕圈"，逐帧打印轨迹才定位到。
+
+### 观测噪声"看不出差别"不等于稳健
+
+平地策略开标称噪声（`base_ang_vel` ±0.2 rad/s、`joint_vel_rel` ±1.5 rad/s、
+`projected_gravity` ±0.05、`joint_pos_rel` ±0.01 rad）后，vx 从 0.756 变成 0.755，
+位移 14.81 → 14.85。这**不能**当作稳健性证据——报的是 999 步时间均值再取 256 环境中位数，
+零均值噪声在这种统计量里被平均掉了。
+
+把噪声范围放大 5 倍才看出效果：vx 0.686（−9%）、位移 13.60 m、存活率 98%。
+所以评测脚本带了 `--noise_scale`，用来确认开关真的起作用；
+只报"开了噪声没变化"是自证不了任何东西的。
 
 ---
 

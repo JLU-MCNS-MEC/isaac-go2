@@ -19,16 +19,33 @@ Changes vs. the shipped config, and why:
      deployable on the real robot unchanged.
 """
 
+import math
+
 import isaaclab.terrains as terrain_gen
+from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
 
 from unitree_rl_lab.tasks.locomotion import mdp
 
+from .curriculum_fix import lin_vel_cmd_levels as lin_vel_cmd_levels_robust
 from .velocity_env_cfg import RobotEnvCfg, RobotPlayEnvCfg
 
 STAIRS_TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
+    # MUST be True, and must be set here rather than left to RobotEnvCfg.__post_init__.
+    #
+    # TerrainGeneratorCfg.curriculum defaults to False, which samples each patch's difficulty
+    # at random instead of ordering rows by difficulty. Then `terrain_levels` (a row index) no
+    # longer means anything: "level 0" can be a 0.23 m staircase, so a demoted robot lands on
+    # arbitrary terrain and promotion becomes a coin flip that keeps losing. Measured effect —
+    # terrain level collapses to ~0 by iteration 250 and creeps to only 0.0098 by 815, versus
+    # 2.24 at iteration 751 for the obstacle run that worked.
+    #
+    # Unitree's RobotEnvCfg.__post_init__ does flip this on when the terrain_levels curriculum
+    # is present, but it runs *before* the subclass swaps in a new generator, so the flag lands
+    # on the discarded COBBLESTONE_ROAD_CFG. Setting it on the cfg itself is order-independent.
+    curriculum=True,
     size=(8.0, 8.0),
     border_width=20.0,
     num_rows=10,
@@ -96,6 +113,53 @@ def _rough_terrain_rewards(cfg) -> None:
     cfg.terminations.bad_orientation.params["limit_angle"] = 1.2
 
 
+def _robust_cmd_curriculum(cfg) -> None:
+    """Replace Unitree's ``lin_vel_cmd_levels``, which can freeze the command range forever.
+
+    Reproduced twice, in different runs: ``Curriculum/lin_vel_cmd_levels`` stayed at exactly
+    ``0.1000`` for 300+ iterations while ``Episode_Reward/track_lin_vel_xy`` sat at 1.43,
+    far above the 1.2 promotion bar. Whether a run is affected is luck of the draw — the
+    decision is made from the ~2 environments that happen to reset on the gated step, and
+    that set is fixed by the initial episode-length phases. See ``curriculum_fix``.
+    """
+    cfg.curriculum.lin_vel_cmd_levels = CurrTerm(func=lin_vel_cmd_levels_robust)
+
+
+def _heading_commands(cfg) -> None:
+    """Make the robot walk in straight lines, so the terrain curriculum can actually promote.
+
+    ``terrain_levels_vel`` promotes on **net displacement from the spawn origin**::
+
+        distance = ||root_pos_w[:, :2] - env_origins[:, :2]||
+        move_up  = distance > terrain_generator.size[0] / 2      # > 4 m in one 20 s episode
+
+    Unitree's Go2 config never sets ``heading_command``, so it defaults to False and
+    ``ang_vel_z`` is sampled uniformly from (-1, 1) and resampled every 10 s. A robot turning
+    at 0.5 rad/s while moving at 0.5 m/s has a 1 m turning radius, so it circles near its
+    spawn point. Since ``ang_vel_z`` has non-zero density near 0 some environments do travel
+    in a straight line, so promotion is not impossible — but it is heavily suppressed, and
+    ``rel_standing_envs = 0.1`` demotes another 10% of envs every episode regardless.
+
+    Measured: terrain level decays 1.495 -> 0.0000 by iteration ~250 and stays there through
+    iteration 475. Reward shaping does not move it.
+
+    Isaac Lab's generic rough task uses ``heading_command=True, rel_heading_envs=1.0`` — every
+    robot tracks a fixed heading target and therefore walks roughly straight. That is the
+    configuration that reached terrain level 5.92/9 on the obstacle course in this same
+    codebase, with this same curriculum term. Values below are copied from it
+    (velocity/velocity_env_cfg.py CommandsCfg).
+
+    Deployment is unaffected: heading control is only how the yaw *command* is generated
+    during training. The policy still receives a plain angular-velocity command.
+    """
+    cmd = cfg.commands.base_velocity
+    cmd.heading_command = True
+    cmd.rel_heading_envs = 1.0
+    cmd.heading_control_stiffness = 0.5
+    cmd.ranges.heading = (-math.pi, math.pi)
+    cmd.limit_ranges.heading = (-math.pi, math.pi)
+
+
 @configclass
 class RobotStairsEnvCfg(RobotEnvCfg):
     def __post_init__(self):
@@ -110,6 +174,8 @@ class RobotStairsEnvCfg(RobotEnvCfg):
             clip=(-1.0, 5.0),
         )
         _rough_terrain_rewards(self)
+        _heading_commands(self)
+        _robust_cmd_curriculum(self)
 
 
 @configclass
@@ -124,3 +190,5 @@ class RobotStairsPlayEnvCfg(RobotPlayEnvCfg):
             clip=(-1.0, 5.0),
         )
         _rough_terrain_rewards(self)
+        _heading_commands(self)
+        _robust_cmd_curriculum(self)

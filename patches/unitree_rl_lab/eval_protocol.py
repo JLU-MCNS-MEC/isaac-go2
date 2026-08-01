@@ -36,6 +36,17 @@ parser = argparse.ArgumentParser(description="Standardised evaluation of a Go2 l
 parser.add_argument("--num_envs", type=int, default=256)
 parser.add_argument("--task", type=str, default=None)
 parser.add_argument("--vx", type=float, default=0.8, help="forced forward command (m/s)")
+parser.add_argument("--vy", type=float, default=0.0, help="forced lateral command (m/s)")
+parser.add_argument("--wz", type=float, default=0.0, help="forced yaw-rate command (rad/s)")
+parser.add_argument("--noise", action="store_true", help="keep observation corruption on")
+parser.add_argument(
+    "--noise_scale",
+    type=float,
+    default=1.0,
+    help="multiply every observation noise range (implies --noise). Use >1 to confirm the flag"
+    " actually bites: a time-averaged metric over ~1000 steps absorbs zero-mean noise, so"
+    " nominal noise legitimately shows no change and 'no change' alone proves nothing.",
+)
 parser.add_argument("--steps", type=int, default=1000, help="episode length in steps (1000 = 20 s)")
 parser.add_argument("--rows", type=int, default=10, help="terrain difficulty levels to spread envs over")
 parser.add_argument("--tag", type=str, default="eval")
@@ -79,6 +90,11 @@ def main():
     # --- fix the exam -------------------------------------------------------------------
     tg = env_cfg.scene.terrain.terrain_generator
     if tg is not None:
+        # REQUIRED for the level -> difficulty mapping below to mean anything. With
+        # curriculum=False (the TerrainGeneratorCfg default) each patch's difficulty is sampled
+        # at random, so the row index carries no information and a per-level table is
+        # meaningless — rows look identical because they *are* statistically identical.
+        tg.curriculum = True
         tg.num_rows = args_cli.rows
         tg.num_cols = 20
         # spread spawns over every difficulty level instead of clustering at the easy end
@@ -90,13 +106,28 @@ def main():
     # one known command, held for the whole episode, no standing envs
     cmd = env_cfg.commands.base_velocity
     cmd.ranges.lin_vel_x = (args_cli.vx, args_cli.vx)
-    cmd.ranges.lin_vel_y = (0.0, 0.0)
-    cmd.ranges.ang_vel_z = (0.0, 0.0)
+    cmd.ranges.lin_vel_y = (args_cli.vy, args_cli.vy)
+    cmd.ranges.ang_vel_z = (args_cli.wz, args_cli.wz)
     cmd.rel_standing_envs = 0.0
     cmd.resampling_time_range = (1.0e9, 1.0e9)
+    # a heading command would override the yaw rate we are trying to hold
+    if getattr(cmd, "heading_command", False):
+        cmd.heading_command = False
     env_cfg.episode_length_s = args_cli.steps * env_cfg.sim.dt * env_cfg.decimation
-    # observation noise off — this is a measurement, not a robustness test
-    env_cfg.observations.policy.enable_corruption = False
+    # observation noise off by default — this is a measurement, not a robustness test
+    use_noise = bool(args_cli.noise) or args_cli.noise_scale != 1.0
+    env_cfg.observations.policy.enable_corruption = use_noise
+    if use_noise and args_cli.noise_scale != 1.0:
+        scaled = []
+        for name, term in env_cfg.observations.policy.__dict__.items():
+            noise = getattr(term, "noise", None)
+            if noise is None:
+                continue
+            for attr in ("n_min", "n_max", "mean", "std"):
+                if hasattr(noise, attr):
+                    setattr(noise, attr, getattr(noise, attr) * args_cli.noise_scale)
+            scaled.append(name)
+        print(f"[eval] noise x{args_cli.noise_scale} applied to: {scaled}")
 
     log_root_path = os.path.abspath(os.path.join("logs", "rsl_rl", agent_cfg.experiment_name))
     if args_cli.checkpoint:
@@ -151,6 +182,8 @@ def main():
     alive = torch.ones(n, dtype=torch.bool, device=dev)
     steps_alive = torch.zeros(n, device=dev)
     vx_sum = torch.zeros(n, device=dev)
+    vy_sum = torch.zeros(n, device=dev)
+    wz_sum = torch.zeros(n, device=dev)
     h_sum = torch.zeros(n, device=dev)
     up_sum = torch.zeros(n, device=dev)
     last_xy = start_xy.clone()
@@ -172,6 +205,8 @@ def main():
             live = alive & ~dones.bool().flatten()
             a = live.float()
             vx_sum += robot.data.root_lin_vel_b[:, 0] * a
+            vy_sum += robot.data.root_lin_vel_b[:, 1] * a
+            wz_sum += robot.data.root_ang_vel_b[:, 2] * a
             h_sum += base_height() * a
             # projected gravity z near -1 means the base is level
             up_sum += (robot.data.projected_gravity_b[:, 2] < -0.9).float() * a
@@ -190,6 +225,8 @@ def main():
     per_env = {
         "level": levels.float(),
         "vx": vx_sum / s,
+        "vy": vy_sum / s,
+        "wz": wz_sum / s,
         "disp": torch.norm(last_xy - start_xy, dim=1),
         "height": h_sum / s,
         "upright": up_sum / s,
@@ -216,13 +253,17 @@ def main():
         m = levels == lv
         if not bool(m.any()):
             continue
-        # STAIRS_TERRAIN_CFG: difficulty = lv/(rows-1), step_height_range = (0.05, 0.23)
-        step_h = 0.05 + (lv / max(args_cli.rows - 1, 1)) * 0.18
+        # TerrainGenerator with curriculum=True: difficulty = (row + eta)/num_rows scaled into
+        # difficulty_range, eta ~ U(0,1). Report the row midpoint.
+        # STAIRS_TERRAIN_CFG step_height_range = (0.05, 0.23).
+        step_h = 0.05 + ((lv + 0.5) / max(args_cli.rows, 1)) * 0.18
         row = {
             "level": lv,
             "step_height": round(step_h, 3),
             "n": int(m.sum()),
             "vx": round(med(per_env["vx"], m), 3),
+            "vy": round(med(per_env["vy"], m), 3),
+            "wz": round(med(per_env["wz"], m), 3),
             "disp": round(med(per_env["disp"], m), 2),
             "height": round(med(per_env["height"], m), 3),
             "upright": round(med(per_env["upright"], m), 3),
@@ -240,6 +281,8 @@ def main():
     allm = torch.ones_like(levels, dtype=torch.bool)
     overall = {
         "vx": round(med(per_env["vx"], allm), 3),
+        "vy": round(med(per_env["vy"], allm), 3),
+        "wz": round(med(per_env["wz"], allm), 3),
         "disp": round(med(per_env["disp"], allm), 2),
         "height": round(med(per_env["height"], allm), 3),
         "upright": round(med(per_env["upright"], allm), 3),
@@ -270,6 +313,10 @@ def main():
                 "task": args_cli.task,
                 "checkpoint": resume_path,
                 "cmd_vx": args_cli.vx,
+                "cmd_vy": args_cli.vy,
+                "cmd_wz": args_cli.wz,
+                "noise": use_noise,
+                "noise_scale": args_cli.noise_scale if use_noise else 0.0,
                 "num_envs": n,
                 "steps": args_cli.steps,
                 "per_level": rows,

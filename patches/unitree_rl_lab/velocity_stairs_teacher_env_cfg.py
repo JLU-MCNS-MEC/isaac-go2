@@ -19,7 +19,6 @@ The blind policy group here has **no frame stacking** — memory is the student 
 `RobotStairsEnvCfg` sets `history_length = 5`; that is undone below.
 """
 
-from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
@@ -27,7 +26,6 @@ from isaaclab.utils import configclass
 
 from unitree_rl_lab.tasks.locomotion import mdp
 
-from .curriculum_fix import lin_vel_cmd_levels as lin_vel_cmd_levels_robust
 from .velocity_env_cfg import ObservationsCfg
 from .velocity_stairs_env_cfg import STAIRS_TERRAIN_CFG, RobotStairsEnvCfg, RobotStairsPlayEnvCfg
 
@@ -60,8 +58,6 @@ class RobotStairsTeacherEnvCfg(RobotStairsEnvCfg):
         self.scene.terrain.terrain_generator = STAIRS_TERRAIN_CFG
         # the student LSTM carries the memory; drop the hand-rolled history
         self.observations.policy.history_length = 0
-        # shipped version can freeze the command range at ±0.1 m/s forever — see curriculum_fix
-        self.curriculum.lin_vel_cmd_levels = CurrTerm(func=lin_vel_cmd_levels_robust)
 
 
 @configclass
@@ -72,4 +68,3 @@ class RobotStairsTeacherPlayEnvCfg(RobotStairsPlayEnvCfg):
         super().__post_init__()
         self.scene.terrain.terrain_generator = STAIRS_TERRAIN_CFG
         self.observations.policy.history_length = 0
-        self.curriculum.lin_vel_cmd_levels = CurrTerm(func=lin_vel_cmd_levels_robust)
