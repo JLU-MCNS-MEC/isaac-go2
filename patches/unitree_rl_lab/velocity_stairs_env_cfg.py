@@ -56,9 +56,18 @@ STAIRS_TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
     difficulty_range=(0.0, 1.0),
     use_cache=False,
     sub_terrains={
-        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.1),
+        # Proportions and parameters copied from Isaac Lab's ROUGH_TERRAINS_CFG, with the two
+        # scale-downs UnitreeGo2RoughEnvCfg applies for a robot this small (boxes grid height,
+        # random_rough noise). That exact combination is what the Isaac Lab Go2 rough policy in
+        # this repo's own logs was trained on, and it is the only setup measured to actually
+        # ascend stairs here: +0.50 m of climb and 13.7 m displacement on 9.5 cm steps.
+        #
+        # The previous mix (flat 0.1 / stairs 0.45 / stairs_inv 0.45) had no intermediate rung:
+        # every non-flat patch was a staircase, so a policy that could not yet climb had nothing
+        # easier to make progress on. Boxes, random rough and slopes give the terrain curriculum
+        # somewhere to promote *through*.
         "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(
-            proportion=0.45,
+            proportion=0.2,
             step_height_range=(0.05, 0.23),
             step_width=0.3,
             platform_width=3.0,
@@ -66,50 +75,85 @@ STAIRS_TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
             holes=False,
         ),
         "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(
-            proportion=0.45,
+            proportion=0.2,
             step_height_range=(0.05, 0.23),
             step_width=0.3,
             platform_width=3.0,
             border_width=1.0,
             holes=False,
         ),
+        # grid_height_range scaled down per UnitreeGo2RoughEnvCfg (default is (0.05, 0.2))
+        "boxes": terrain_gen.MeshRandomGridTerrainCfg(
+            proportion=0.2, grid_width=0.45, grid_height_range=(0.025, 0.1), platform_width=2.0
+        ),
+        # noise_range / noise_step scaled down per UnitreeGo2RoughEnvCfg
+        "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
+            proportion=0.2, noise_range=(0.01, 0.06), noise_step=0.01, border_width=0.25
+        ),
+        "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
+            proportion=0.1, slope_range=(0.0, 0.4), platform_width=2.0, border_width=0.25
+        ),
+        "hf_pyramid_slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
+            proportion=0.1, slope_range=(0.0, 0.4), platform_width=2.0, border_width=0.25
+        ),
     },
 )
 
 
-def _rough_terrain_rewards(cfg) -> None:
-    """Relax the reward/termination terms that Unitree tuned for flat ground.
+def _isaaclab_rough_rewards(cfg) -> None:
+    """Replace Unitree's flat-tuned reward set with Isaac Lab's rough-terrain one.
 
-    Necessary, not cosmetic: with these left at their flat-ground values the robot walks to
-    the first step riser and stops. Measured on the 3000-iteration blind run — median
-    displacement 1.42 m at *every* difficulty including 0.05 m steps, while base height stays
-    0.334 m and upright stays 1.00. The centre platform is 3.0 m wide, so 1.5 m is exactly the
-    distance from spawn to the first riser. It is not a perception failure; the shaping simply
-    makes climbing unprofitable.
+    This is a wholesale swap, not a patch, and it is driven by a direct A/B on this machine.
+    Same robot, same terrain, same evaluation protocol, ascending stairs only:
 
-    Every value below is what Isaac Lab's own rough-terrain configs use, so this is adopting an
-    official rough-terrain setup rather than inventing weights:
-      - velocity/velocity_env_cfg.py (LocomotionVelocityRoughEnvCfg): flat_orientation_l2 = 0.0,
-        dof_pos_limits = 0.0, no bad_orientation termination. The -2.5 flat_orientation_l2 that
-        Unitree uses is what Isaac Lab's *flat* configs add on top of rough.
-      - velocity/config/go2/rough_env_cfg.py (UnitreeGo2RoughEnvCfg): undesired_contacts = None,
-        feet_air_time.weight = 0.01, base_contact termination on "base" only.
+        Isaac Lab rough policy   +0.50 m climb, 13.70 m displacement on 9.5 cm steps
+                                 climbs up to ~0.131 m steps; fails past 0.149 m, which lines
+                                 up with Unitree's published 16 cm limit for the Go2
+        Unitree-derived policy   dz -0.12 m, 1.12 m displacement, at *every* step height
+                                 including 5.9 cm — never ascends a single step
 
-    Control experiment: the same STAIRS-style terrain curriculum reached level 5.92/9 under
-    these rough rewards (the obstacle run, error_vel_xy 0.372) but stalled at 0.03/9 under
-    Unitree's flat rewards.
+    Patching Unitree's set term by term did not close that gap: relaxing flat_orientation_l2,
+    dof_pos_limits, undesired_contacts, feet_air_time and bad_orientation, then adding a
+    swing-foot clearance reward, moved ascending displacement only 0.92 -> 1.12 m. The clearance
+    reward is dropped again here: Isaac Lab's set has no such term and ascends anyway, so
+    keeping it would only confuse attribution. (It did raise the aggregate terrain level —
+    3.27 at 1719 iterations vs 2.37 at 3000 without it — but that gain was entirely on
+    *descending*, which was never the problem.)
+
+    What Unitree adds on top of Isaac Lab, all of it penalties, and why each one fights climbing:
+
+        action_rate_l2      -0.1 vs -0.01   10x. Consistently the largest negative term in the
+                                            logs. Climbing needs fast changes in joint targets.
+        joint_position_penalty -0.7 vs none pulls joints back to the nominal standing pose
+        air_time_variance   -1.0 vs none    enforces equal air time across the four feet, i.e.
+                                            gait symmetry; stepping up has to break it
+        feet_slide          -0.1 vs none    penalises the push-off against a riser
+        joint_vel_l2      -0.001 vs none    general damping
+        energy             -2e-5 vs none    general damping
+
+    Individually each is reasonable for flat-ground sim2real. Together they lock the policy into
+    a smooth, low-effort, near-nominal trot, which is precisely the gait that cannot climb.
+
+    Note Unitree's own Isaac Gym repo (unitree_rl_gym) uses legged_gym's defaults, where
+    ``action_rate = -0.01`` — the same value as Isaac Lab. The -0.1 is specific to
+    unitree_rl_lab's Isaac Lab port.
     """
-    # a robot climbing stairs must pitch; penalising a level base fights the task
-    cfg.rewards.flat_orientation_l2.weight = 0.0
-    # stairs need joint excursions near the limits
-    cfg.rewards.dof_pos_limits.weight = 0.0
-    # calf/hip contact with a step edge is normal on stairs, and the threshold is only 1 N
-    cfg.rewards.undesired_contacts = None
-    # 0.1 enforces a flat-ground gait rhythm; Isaac Lab's Go2 rough config uses 0.01
-    cfg.rewards.feet_air_time.weight = 0.01
+    r = cfg.rewards
+    # --- match Isaac Lab's LocomotionVelocityRoughEnvCfg + UnitreeGo2RoughEnvCfg ---
+    r.action_rate.weight = -0.01
+    r.flat_orientation_l2.weight = 0.0
+    r.dof_pos_limits.weight = 0.0
+    r.feet_air_time.weight = 0.01
+    r.undesired_contacts = None
+    # --- terms Isaac Lab's rough config simply does not have ---
+    r.joint_pos = None
+    r.air_time_variance = None
+    r.feet_slide = None
+    r.joint_vel = None
+    r.energy = None
     # 0.8 rad = 46 deg, but a 0.23 m step over a 0.3 m tread is a 37 deg slope and the base
-    # pitches well past that mid-step. Isaac Lab's rough config has no such term at all; keep a
-    # fall detector, just one that does not fire while climbing.
+    # pitches past that mid-step. Isaac Lab's rough config has no bad_orientation term at all;
+    # keep a fall detector, just one that does not fire while climbing.
     cfg.terminations.bad_orientation.params["limit_angle"] = 1.2
 
 
@@ -173,7 +217,7 @@ class RobotStairsEnvCfg(RobotEnvCfg):
             params={"sensor_cfg": SceneEntityCfg("height_scanner")},
             clip=(-1.0, 5.0),
         )
-        _rough_terrain_rewards(self)
+        _isaaclab_rough_rewards(self)
         _heading_commands(self)
         _robust_cmd_curriculum(self)
 
@@ -189,6 +233,6 @@ class RobotStairsPlayEnvCfg(RobotPlayEnvCfg):
             params={"sensor_cfg": SceneEntityCfg("height_scanner")},
             clip=(-1.0, 5.0),
         )
-        _rough_terrain_rewards(self)
+        _isaaclab_rough_rewards(self)
         _heading_commands(self)
         _robust_cmd_curriculum(self)

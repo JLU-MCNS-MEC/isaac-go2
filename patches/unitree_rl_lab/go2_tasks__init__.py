@@ -36,3 +36,16 @@ gym.register(
         "rsl_rl_distillation_cfg_entry_point": f"{__name__}.agents_stairs:StairsDistillationRunnerCfg",
     },
 )
+
+# --- Go2 高速平地：把指令上限从 ±1.0 提到 (-1.5, 3.0) ---
+gym.register(
+    id="Unitree-Go2-Velocity-Fast",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_fast_env_cfg:RobotFastEnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_fast_env_cfg:RobotFastPlayEnvCfg",
+        # same experiment_name as the base flat task so --resume can pick up its checkpoint
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents_fast:FastPPORunnerCfg",
+    },
+)

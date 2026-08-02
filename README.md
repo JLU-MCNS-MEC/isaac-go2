@@ -11,6 +11,8 @@ Unitree Go2 四足机器人仿真验证记录。两部分内容：
 
 ## 当前状态
 
+> **完整进度见 [docs/PROGRESS.md](docs/PROGRESS.md)**（速度、续航、台阶、SCAN-Planner 联调）
+
 | 场景 | 配置来源 | 结论 |
 |---|---|---|
 | 平地 | unitree_rl_lab 官方（3000 迭代） | **通过**，9 工况详见下表 |

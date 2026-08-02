@@ -34,6 +34,8 @@ parser.add_argument("--vx", type=float, default=None, help="force a constant for
 parser.add_argument("--vy", type=float, default=0.0, help="force a constant lateral command (m/s)")
 parser.add_argument("--wz", type=float, default=0.0, help="force a constant yaw-rate command (rad/s)")
 parser.add_argument("--track_env", type=int, default=0, help="which env the camera follows")
+parser.add_argument("--subterrain", type=str, default=None, help="keep only this sub-terrain")
+parser.add_argument("--level", type=int, default=None, help="spawn every env on this difficulty row")
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -100,6 +102,18 @@ def main():
     env_cfg.viewer.env_index = args_cli.track_env
     env_cfg.viewer.eye = (2.2, 2.2, 1.3)
     env_cfg.viewer.lookat = (0.0, 0.0, 0.2)
+
+    # --- optional terrain restriction -----------------------------------------------------
+    tg = env_cfg.scene.terrain.terrain_generator
+    if tg is not None and args_cli.subterrain:
+        tg.curriculum = True
+        keep = tg.sub_terrains[args_cli.subterrain]
+        keep.proportion = 1.0
+        tg.sub_terrains = {args_cli.subterrain: keep}
+        if args_cli.level is not None:
+            tg.num_rows = max(args_cli.level + 1, 2)
+            env_cfg.scene.terrain.max_init_terrain_level = args_cli.level
+        print(f"[play_track] sub-terrain={args_cli.subterrain} level={args_cli.level}")
 
     # --- optional forced command --------------------------------------------------------
     # Without this the command is resampled at random, so a short clip can show the robot

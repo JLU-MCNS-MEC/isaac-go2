@@ -40,6 +40,15 @@ parser.add_argument("--vy", type=float, default=0.0, help="forced lateral comman
 parser.add_argument("--wz", type=float, default=0.0, help="forced yaw-rate command (rad/s)")
 parser.add_argument("--noise", action="store_true", help="keep observation corruption on")
 parser.add_argument(
+    "--subterrain",
+    type=str,
+    default=None,
+    help="keep only this sub-terrain (e.g. pyramid_stairs / pyramid_stairs_inv). Each difficulty"
+    " row mixes sub-terrain types across its columns, so a per-level median silently blends"
+    " ascending and descending stairs; isolating one separates 'cannot climb up' from"
+    " 'cannot go down'.",
+)
+parser.add_argument(
     "--noise_scale",
     type=float,
     default=1.0,
@@ -78,13 +87,27 @@ from unitree_rl_lab.utils.parser_cfg import parse_env_cfg
 
 
 def main():
-    env_cfg = parse_env_cfg(
-        args_cli.task,
-        device=args_cli.device,
-        num_envs=args_cli.num_envs,
-        use_fabric=not args_cli.disable_fabric,
-        entry_point_key="play_env_cfg_entry_point",
-    )
+    # unitree_rl_lab tasks carry a play_env_cfg_entry_point; upstream Isaac Lab tasks do not
+    # (they register a separate -Play- task id instead). Fall back so the same protocol can
+    # score an Isaac Lab checkpoint against a unitree_rl_lab one.
+    try:
+        env_cfg = parse_env_cfg(
+            args_cli.task,
+            device=args_cli.device,
+            num_envs=args_cli.num_envs,
+            use_fabric=not args_cli.disable_fabric,
+            entry_point_key="play_env_cfg_entry_point",
+        )
+    except (KeyError, ValueError, gym.error.Error):
+        from isaaclab_tasks.utils import parse_env_cfg as isaaclab_parse_env_cfg
+
+        env_cfg = isaaclab_parse_env_cfg(
+            args_cli.task,
+            device=args_cli.device,
+            num_envs=args_cli.num_envs,
+            use_fabric=not args_cli.disable_fabric,
+        )
+        print("[eval] using upstream Isaac Lab env_cfg_entry_point")
     agent_cfg: RslRlOnPolicyRunnerCfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
 
     # --- fix the exam -------------------------------------------------------------------
@@ -95,6 +118,13 @@ def main():
         # at random, so the row index carries no information and a per-level table is
         # meaningless — rows look identical because they *are* statistically identical.
         tg.curriculum = True
+        if args_cli.subterrain:
+            if args_cli.subterrain not in tg.sub_terrains:
+                raise ValueError(f"unknown sub-terrain {args_cli.subterrain}; have {list(tg.sub_terrains)}")
+            keep = tg.sub_terrains[args_cli.subterrain]
+            keep.proportion = 1.0
+            tg.sub_terrains = {args_cli.subterrain: keep}
+            print(f"[eval] sub-terrain restricted to {args_cli.subterrain}")
         tg.num_rows = args_cli.rows
         tg.num_cols = 20
         # spread spawns over every difficulty level instead of clustering at the easy end
@@ -108,7 +138,8 @@ def main():
     cmd.ranges.lin_vel_x = (args_cli.vx, args_cli.vx)
     cmd.ranges.lin_vel_y = (args_cli.vy, args_cli.vy)
     cmd.ranges.ang_vel_z = (args_cli.wz, args_cli.wz)
-    cmd.rel_standing_envs = 0.0
+    if hasattr(cmd, "rel_standing_envs"):
+        cmd.rel_standing_envs = 0.0
     cmd.resampling_time_range = (1.0e9, 1.0e9)
     # a heading command would override the yaw rate we are trying to hold
     if getattr(cmd, "heading_command", False):
@@ -179,6 +210,11 @@ def main():
         levels = torch.zeros(n, dtype=torch.long, device=dev)
 
     start_xy = robot.data.root_pos_w[:, :2].clone()
+    # world Z travelled: the only reliable way to tell "climbed up" from "went down".
+    # Sub-terrain names do not settle it — pyramid vs inverted-pyramid differ in which of the
+    # centre platform / outer border is the high side, so measure instead of assuming.
+    start_z = robot.data.root_pos_w[:, 2].clone()
+    last_z = start_z.clone()
     alive = torch.ones(n, dtype=torch.bool, device=dev)
     steps_alive = torch.zeros(n, device=dev)
     vx_sum = torch.zeros(n, device=dev)
@@ -219,6 +255,7 @@ def main():
             keep = live.unsqueeze(1)
             prev_xy = torch.where(keep, cur_xy, prev_xy)
             last_xy = torch.where(keep, cur_xy, last_xy)
+            last_z = torch.where(live, robot.data.root_pos_w[:, 2], last_z)
             alive = live
 
     s = steps_alive.clamp(min=1.0)
@@ -228,6 +265,7 @@ def main():
         "vy": vy_sum / s,
         "wz": wz_sum / s,
         "disp": torch.norm(last_xy - start_xy, dim=1),
+        "dz": last_z - start_z,
         "height": h_sum / s,
         "upright": up_sum / s,
         # the final step always reports done (time-out), so "reached the end" is steps_alive,
@@ -270,6 +308,7 @@ def main():
             "survived": round(float(per_env["survived"][m].mean()), 3),
             "alive_steps": round(med(per_env["alive_steps"], m), 1),
             "path": round(med(per_env["path"], m), 2),
+            "dz": round(med(per_env["dz"], m), 3),
             "yaw": round(med(per_env["yaw"], m), 3),
         }
         rows.append(row)
@@ -289,6 +328,7 @@ def main():
         "survived": round(float(per_env["survived"].mean()), 3),
         "alive_steps": round(med(per_env["alive_steps"], allm), 1),
         "path": round(med(per_env["path"], allm), 2),
+        "dz": round(med(per_env["dz"], allm), 3),
         "yaw": round(med(per_env["yaw"], allm), 3),
     }
     print("-" * 78)
@@ -315,6 +355,7 @@ def main():
                 "cmd_vx": args_cli.vx,
                 "cmd_vy": args_cli.vy,
                 "cmd_wz": args_cli.wz,
+                "subterrain": args_cli.subterrain,
                 "noise": use_noise,
                 "noise_scale": args_cli.noise_scale if use_noise else 0.0,
                 "num_envs": n,

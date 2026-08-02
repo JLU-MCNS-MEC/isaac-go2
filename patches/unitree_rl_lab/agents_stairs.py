@@ -29,7 +29,7 @@ class StairsTeacherPPORunnerCfg(BasePPORunnerCfg):
     experiment_name = "go2_stairs_teacher"
     max_iterations = 3000
     save_interval = 100
-    obs_groups = {"actor": ["policy", "height"], "critic": ["policy", "height"]}
+    obs_groups = {"actor": ["policy", "privileged"], "critic": ["policy", "privileged"]}
 
 
 @configclass
@@ -45,7 +45,7 @@ class StairsDistillationRunnerCfg(RslRlDistillationRunnerCfg):
     # land in the same folder under their own timestamp; pass --run_name distill to label them.
     experiment_name = "go2_stairs_teacher"
     # student sees only what the real robot has; teacher keeps the height scan
-    obs_groups = {"student": ["policy"], "teacher": ["policy", "height"]}
+    obs_groups = {"student": ["policy"], "teacher": ["policy", "privileged"]}
     student = RslRlRNNModelCfg(
         hidden_dims=[512, 256, 128],
         activation="elu",

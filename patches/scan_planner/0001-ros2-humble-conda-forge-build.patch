@@ -1,0 +1,149 @@
+diff --git a/src/planner/bspline_opt/CMakeLists.txt b/src/planner/bspline_opt/CMakeLists.txt
+index b6a6765..eaaa46e 100644
+--- a/src/planner/bspline_opt/CMakeLists.txt
++++ b/src/planner/bspline_opt/CMakeLists.txt
+@@ -7,6 +7,17 @@ endif()
+ add_compile_options(-Wall -Wextra -Wpedantic)
+ 
+ find_package(ament_cmake REQUIRED)
++
++# --- conda-forge dependency shim -------------------------------------------------------
++# plan_env exports its full PCL / VTK / Boost link interface, and that export propagates
++# transitively (traj_utils -> bspline_opt -> path_searching -> plan_env). Under conda-forge
++# these imported targets are not created as a side effect of finding the consumer package,
++# the way the apt-installed CMake configs do it, so CMake fails with
++# "target Boost::system / VTK::ChartsCore not found". Finding them explicitly in every
++# package in the chain is the least invasive fix; it changes no build semantics.
++find_package(Boost REQUIRED COMPONENTS system filesystem iostreams)
++find_package(PCL REQUIRED)
++# ---------------------------------------------------------------------------------------
+ find_package(Eigen3 REQUIRED)
+ find_package(path_searching REQUIRED)
+ find_package(plan_env REQUIRED)
+diff --git a/src/planner/path_searching/CMakeLists.txt b/src/planner/path_searching/CMakeLists.txt
+index 6121bc8..e56d31e 100644
+--- a/src/planner/path_searching/CMakeLists.txt
++++ b/src/planner/path_searching/CMakeLists.txt
+@@ -7,6 +7,17 @@ endif()
+ add_compile_options(-Wall -Wextra -Wpedantic)
+ 
+ find_package(ament_cmake REQUIRED)
++
++# --- conda-forge dependency shim -------------------------------------------------------
++# plan_env exports its full PCL / VTK / Boost link interface, and that export propagates
++# transitively (traj_utils -> bspline_opt -> path_searching -> plan_env). Under conda-forge
++# these imported targets are not created as a side effect of finding the consumer package,
++# the way the apt-installed CMake configs do it, so CMake fails with
++# "target Boost::system / VTK::ChartsCore not found". Finding them explicitly in every
++# package in the chain is the least invasive fix; it changes no build semantics.
++find_package(Boost REQUIRED COMPONENTS system filesystem iostreams)
++find_package(PCL REQUIRED)
++# ---------------------------------------------------------------------------------------
+ find_package(Eigen3 REQUIRED)
+ find_package(plan_env REQUIRED)
+ find_package(rclcpp REQUIRED)
+diff --git a/src/planner/plan_env/CMakeLists.txt b/src/planner/plan_env/CMakeLists.txt
+index 23d4aae..225519f 100644
+--- a/src/planner/plan_env/CMakeLists.txt
++++ b/src/planner/plan_env/CMakeLists.txt
+@@ -7,6 +7,17 @@ endif()
+ add_compile_options(-Wall -Wextra -Wpedantic)
+ 
+ find_package(ament_cmake REQUIRED)
++
++# --- conda-forge dependency shim -------------------------------------------------------
++# plan_env exports its full PCL / VTK / Boost link interface, and that export propagates
++# transitively (traj_utils -> bspline_opt -> path_searching -> plan_env). Under conda-forge
++# these imported targets are not created as a side effect of finding the consumer package,
++# the way the apt-installed CMake configs do it, so CMake fails with
++# "target Boost::system / VTK::ChartsCore not found". Finding them explicitly in every
++# package in the chain is the least invasive fix; it changes no build semantics.
++find_package(Boost REQUIRED COMPONENTS system filesystem iostreams)
++find_package(PCL REQUIRED)
++# ---------------------------------------------------------------------------------------
+ find_package(cv_bridge REQUIRED)
+ find_package(Eigen3 REQUIRED)
+ find_package(geometry_msgs REQUIRED)
+diff --git a/src/planner/plan_manage/CMakeLists.txt b/src/planner/plan_manage/CMakeLists.txt
+index 293ba3c..2ee89e8 100644
+--- a/src/planner/plan_manage/CMakeLists.txt
++++ b/src/planner/plan_manage/CMakeLists.txt
+@@ -7,6 +7,17 @@ endif()
+ add_compile_options(-Wall -Wextra -Wpedantic)
+ 
+ find_package(ament_cmake REQUIRED)
++
++# --- conda-forge dependency shim -------------------------------------------------------
++# plan_env exports its full PCL / VTK / Boost link interface, and that export propagates
++# transitively (traj_utils -> bspline_opt -> path_searching -> plan_env). Under conda-forge
++# these imported targets are not created as a side effect of finding the consumer package,
++# the way the apt-installed CMake configs do it, so CMake fails with
++# "target Boost::system / VTK::ChartsCore not found". Finding them explicitly in every
++# package in the chain is the least invasive fix; it changes no build semantics.
++find_package(Boost REQUIRED COMPONENTS system filesystem iostreams)
++find_package(PCL REQUIRED)
++# ---------------------------------------------------------------------------------------
+ find_package(ament_index_cpp REQUIRED)
+ find_package(bspline_opt REQUIRED)
+ find_package(Eigen3 REQUIRED)
+diff --git a/src/planner/plan_manage/src/closed_loop_controller.cpp b/src/planner/plan_manage/src/closed_loop_controller.cpp
+index ada0d26..9736099 100644
+--- a/src/planner/plan_manage/src/closed_loop_controller.cpp
++++ b/src/planner/plan_manage/src/closed_loop_controller.cpp
+@@ -11,7 +11,12 @@
+ #include <scan_planner_msgs/msg/bspline.hpp>
+ #include <std_msgs/msg/bool.hpp>
+ #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
++// tf2/utils.hpp only exists from ROS 2 Iron onwards; Humble ships tf2/utils.h.
++#if __has_include(<tf2/utils.hpp>)
+ #include <tf2/utils.hpp>
++#else
++#include <tf2/utils.h>
++#endif
+ 
+ #include "bspline_opt/uniform_bspline.h"
+ 
+diff --git a/src/planner/scan_planner_msgs/CMakeLists.txt b/src/planner/scan_planner_msgs/CMakeLists.txt
+index 5f8b3f7..0a29c22 100644
+--- a/src/planner/scan_planner_msgs/CMakeLists.txt
++++ b/src/planner/scan_planner_msgs/CMakeLists.txt
+@@ -2,6 +2,17 @@ cmake_minimum_required(VERSION 3.8)
+ project(scan_planner_msgs)
+ 
+ find_package(ament_cmake REQUIRED)
++
++# --- conda-forge dependency shim -------------------------------------------------------
++# plan_env exports its full PCL / VTK / Boost link interface, and that export propagates
++# transitively (traj_utils -> bspline_opt -> path_searching -> plan_env). Under conda-forge
++# these imported targets are not created as a side effect of finding the consumer package,
++# the way the apt-installed CMake configs do it, so CMake fails with
++# "target Boost::system / VTK::ChartsCore not found". Finding them explicitly in every
++# package in the chain is the least invasive fix; it changes no build semantics.
++find_package(Boost REQUIRED COMPONENTS system filesystem iostreams)
++find_package(PCL REQUIRED)
++# ---------------------------------------------------------------------------------------
+ find_package(builtin_interfaces REQUIRED)
+ find_package(geometry_msgs REQUIRED)
+ find_package(rosidl_default_generators REQUIRED)
+diff --git a/src/planner/traj_utils/CMakeLists.txt b/src/planner/traj_utils/CMakeLists.txt
+index d058b3d..f65dc21 100644
+--- a/src/planner/traj_utils/CMakeLists.txt
++++ b/src/planner/traj_utils/CMakeLists.txt
+@@ -7,6 +7,17 @@ endif()
+ add_compile_options(-Wall -Wextra -Wpedantic)
+ 
+ find_package(ament_cmake REQUIRED)
++
++# --- conda-forge dependency shim -------------------------------------------------------
++# plan_env exports its full PCL / VTK / Boost link interface, and that export propagates
++# transitively (traj_utils -> bspline_opt -> path_searching -> plan_env). Under conda-forge
++# these imported targets are not created as a side effect of finding the consumer package,
++# the way the apt-installed CMake configs do it, so CMake fails with
++# "target Boost::system / VTK::ChartsCore not found". Finding them explicitly in every
++# package in the chain is the least invasive fix; it changes no build semantics.
++find_package(Boost REQUIRED COMPONENTS system filesystem iostreams)
++find_package(PCL REQUIRED)
++# ---------------------------------------------------------------------------------------
+ find_package(bspline_opt REQUIRED)
+ find_package(Eigen3 REQUIRED)
+ find_package(rclcpp REQUIRED)
