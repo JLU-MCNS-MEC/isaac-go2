@@ -64,7 +64,18 @@ def _setup(context):
             executable="closed_loop_controller",
             name="closed_loop_controller",
             output="screen",
-            parameters=[controllers_yaml, common],
+            # Retuned for a real robot. The shipped gains (kp_yaw 1.5, time_forward 0.8) were
+            # tuned against go2_kinematic_sim, an ideal integrator that applies cmd_vel with no
+            # lag. The desired yaw is the trajectory tangent time_forward seconds ahead, so a
+            # robot turning at w sees a standing error of roughly time_forward * w, and the loop
+            # closes at kp_yaw * time_forward. At 1.5 * 0.8 = 1.2 > 1 that is unstable: driving
+            # the RL-controlled Go2 (which has ~0.3 s of tracking lag) it saturated at
+            # max_vyaw = 1.0 with vy pinned at max_vy = 0.35 and drove a 0.6 m circle for 75 s
+            # while the planner replanned 70 times, all of them correct.
+            parameters=[controllers_yaml, common, {
+                "kp_yaw": float(LaunchConfiguration("kp_yaw").perform(context)),
+                "time_forward": float(LaunchConfiguration("time_forward").perform(context)),
+            }],
             remappings=[
                 ("body_pose", "/quad_0/body_pose"),
                 ("cmd_vel", "/quad_0/cmd_vel"),
@@ -76,6 +87,9 @@ def _setup(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("navi_mode", default_value="1"),
+        # kp_yaw * time_forward must stay below 1 for the yaw loop to converge
+        DeclareLaunchArgument("kp_yaw", default_value="0.8"),
+        DeclareLaunchArgument("time_forward", default_value="0.4"),
         DeclareLaunchArgument("map_size_x", default_value="60.0"),
         DeclareLaunchArgument("map_size_y", default_value="60.0"),
         DeclareLaunchArgument("map_size_z", default_value="5.0"),

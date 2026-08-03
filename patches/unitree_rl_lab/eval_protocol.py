@@ -59,6 +59,24 @@ parser.add_argument(
 parser.add_argument("--steps", type=int, default=1000, help="episode length in steps (1000 = 20 s)")
 parser.add_argument("--rows", type=int, default=10, help="terrain difficulty levels to spread envs over")
 parser.add_argument("--tag", type=str, default="eval")
+parser.add_argument("--no_push", action="store_true", help="disable the push_robot event")
+parser.add_argument(
+    "--infinite_plane", action="store_true",
+    help="replace the generated terrain with an unbounded ground plane. The generated flat"
+    " terrain is only 8 m x 160 m plus a 20 m border, so a robot walking a straight line at"
+    " 0.76 m/s reaches an edge in about 30-45 s — the same timescale as the observed 'falls'.",
+)
+parser.add_argument("--push_vel", type=float, default=None, help="override push magnitude (m/s)")
+parser.add_argument(
+    "--push_interval", type=str, default=None,
+    help="override push interval as 'lo,hi' seconds. Denser pushes turn survival-fraction into a"
+    " per-push failure probability, which has resolution where survival-fraction has none.",
+)
+parser.add_argument(
+    "--tilt_limit", type=float, default=None,
+    help="bad_orientation limit_angle (rad). The shipped 0.8 rad counts an instantaneous tilt as"
+    " a fall even if the robot recovers, which is stricter than 'still upright at 600 s'.",
+)
 parser.add_argument("--disable_fabric", action="store_true", default=False)
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
@@ -111,6 +129,15 @@ def main():
     agent_cfg: RslRlOnPolicyRunnerCfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
 
     # --- fix the exam -------------------------------------------------------------------
+    if args_cli.infinite_plane:
+        env_cfg.scene.terrain.terrain_type = "plane"
+        env_cfg.scene.terrain.terrain_generator = None
+        env_cfg.scene.terrain.max_init_terrain_level = None
+        for name in ("terrain_levels",):
+            if hasattr(env_cfg.curriculum, name):
+                setattr(env_cfg.curriculum, name, None)
+        print("[eval] terrain replaced with an unbounded plane")
+
     tg = env_cfg.scene.terrain.terrain_generator
     if tg is not None:
         # REQUIRED for the level -> difficulty mapping below to mean anything. With
@@ -145,6 +172,20 @@ def main():
     if getattr(cmd, "heading_command", False):
         cmd.heading_command = False
     env_cfg.episode_length_s = args_cli.steps * env_cfg.sim.dt * env_cfg.decimation
+    # --- disturbance knobs -----------------------------------------------------------------
+    if hasattr(env_cfg.events, "push_robot") and env_cfg.events.push_robot is not None:
+        if args_cli.no_push:
+            env_cfg.events.push_robot = None
+        else:
+            if args_cli.push_vel is not None:
+                v = args_cli.push_vel
+                env_cfg.events.push_robot.params["velocity_range"] = {"x": (-v, v), "y": (-v, v)}
+            if args_cli.push_interval is not None:
+                lo, hi = (float(x) for x in args_cli.push_interval.split(","))
+                env_cfg.events.push_robot.interval_range_s = (lo, hi)
+    if args_cli.tilt_limit is not None and hasattr(env_cfg.terminations, "bad_orientation"):
+        env_cfg.terminations.bad_orientation.params["limit_angle"] = args_cli.tilt_limit
+
     # observation noise off by default — this is a measurement, not a robustness test
     use_noise = bool(args_cli.noise) or args_cli.noise_scale != 1.0
     env_cfg.observations.policy.enable_corruption = use_noise
@@ -209,6 +250,26 @@ def main():
     else:
         levels = torch.zeros(n, dtype=torch.long, device=dev)
 
+    # startup randomisation draws: if survival correlates with these, the population hazard is
+    # heterogeneity across robots rather than a per-robot failure mode, and the 600 s survivors
+    # are simply the lucky draws.
+    try:
+        mat = robot.root_physx_view.get_material_properties().to(dev)   # [N, bodies, 3]
+        fric_static = mat[..., 0].mean(dim=1)
+    except Exception as exc:  # pragma: no cover
+        print(f"[eval] could not read friction draws: {exc}")
+        fric_static = torch.full((n,), float("nan"), device=dev)
+    try:
+        masses = robot.root_physx_view.get_masses().to(dev)
+        total_mass = masses.sum(dim=1)
+    except Exception as exc:  # pragma: no cover
+        print(f"[eval] could not read mass draws: {exc}")
+        total_mass = torch.full((n,), float("nan"), device=dev)
+
+    # tilt angle from the projected gravity z component; also the peak reached while alive
+    max_tilt = torch.zeros(n, device=dev)
+    fell_by_contact = torch.zeros(n, dtype=torch.bool, device=dev)
+
     start_xy = robot.data.root_pos_w[:, :2].clone()
     # world Z travelled: the only reliable way to tell "climbed up" from "went down".
     # Sub-terrain names do not settle it — pyramid vs inverted-pyramid differ in which of the
@@ -246,6 +307,8 @@ def main():
             h_sum += base_height() * a
             # projected gravity z near -1 means the base is level
             up_sum += (robot.data.projected_gravity_b[:, 2] < -0.9).float() * a
+            tilt = torch.acos((-robot.data.projected_gravity_b[:, 2]).clamp(-1.0, 1.0))
+            max_tilt = torch.where(live, torch.maximum(max_tilt, tilt), max_tilt)
             steps_alive += a
             cur_xy = robot.data.root_pos_w[:, :2]
             # path length distinguishes "walked 15 m in a circle" from "never moved";
@@ -272,6 +335,9 @@ def main():
         # not the alive flag
         "survived": (steps_alive >= args_cli.steps - 1).float(),  # -1: final step is the time-out
         "alive_steps": steps_alive,
+        "max_tilt": max_tilt,
+        "friction": fric_static,
+        "mass": total_mass,
         "path": path_len,
         "yaw": yaw_sum / s,
     }
@@ -363,6 +429,9 @@ def main():
                 "per_level": rows,
                 "overall": overall,
                 "per_env": dump,
+                "push": None if args_cli.no_push else {
+                    "vel": args_cli.push_vel, "interval": args_cli.push_interval},
+                "tilt_limit": args_cli.tilt_limit,
             },
             f,
             indent=2,

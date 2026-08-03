@@ -237,11 +237,19 @@ def main():
                 np.concatenate([pos, quat, lin, ang]).tobytes(),
                 cloud.tobytes(),
             ])
-            step += 1
+            # log BEFORE incrementing: `cloud` belongs to the iteration just finished, and
+            # the cloud is only recomputed every `lidar_every` steps. Logging after the
+            # increment samples iterations where send_cloud was False and always prints 0 —
+            # which is exactly how an entirely healthy LiDAR got misdiagnosed as broken.
             if step % 250 == 0:  # ~5 s of sim time
+                yaw = np.degrees(np.arctan2(
+                    2.0 * (quat[0] * quat[3] + quat[1] * quat[2]),
+                    1.0 - 2.0 * (quat[2] ** 2 + quat[3] ** 2)))
                 print(f"[isaac_side] t={step*step_dt:7.1f}s  pos=({pos[0]:7.3f},{pos[1]:7.3f},"
-                      f"{pos[2]:5.3f})  vel_w=({lin[0]:6.3f},{lin[1]:6.3f})  "
-                      f"cmd=({vx:5.2f},{vy:5.2f},{wz:5.2f})  cloud={cloud.shape[0]}", flush=True)
+                      f"{pos[2]:5.3f})  yaw={yaw:7.1f}deg  vel_w=({lin[0]:6.3f},{lin[1]:6.3f})"
+                      f"  wz={ang[2]:6.3f}  cmd=({vx:5.2f},{vy:5.2f},{wz:5.2f})"
+                      f"  cloud={cloud.shape[0]}", flush=True)
+            step += 1
 
     env.close()
 
