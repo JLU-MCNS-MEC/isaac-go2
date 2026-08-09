@@ -62,10 +62,9 @@ STAIRS_TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
         # this repo's own logs was trained on, and it is the only setup measured to actually
         # ascend stairs here: +0.50 m of climb and 13.7 m displacement on 9.5 cm steps.
         #
-        # The previous mix (flat 0.1 / stairs 0.45 / stairs_inv 0.45) had no intermediate rung:
-        # every non-flat patch was a staircase, so a policy that could not yet climb had nothing
-        # easier to make progress on. Boxes, random rough and slopes give the terrain curriculum
-        # somewhere to promote *through*.
+        # Level 0 needs flat terrain so the policy has somewhere trivially passable to start.
+        # Without flat, even the lowest step height (5 cm) is too hard for a random-weight policy.
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.1),
         "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(
             proportion=0.2,
             step_height_range=(0.05, 0.23),
@@ -88,7 +87,7 @@ STAIRS_TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
         ),
         # noise_range / noise_step scaled down per UnitreeGo2RoughEnvCfg
         "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
-            proportion=0.2, noise_range=(0.01, 0.06), noise_step=0.01, border_width=0.25
+            proportion=0.1, noise_range=(0.01, 0.06), noise_step=0.01, border_width=0.25
         ),
         "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
             proportion=0.1, slope_range=(0.0, 0.4), platform_width=2.0, border_width=0.25

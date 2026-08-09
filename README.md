@@ -1,4 +1,4 @@
-# unitee-sim
+# isaac-go2
 
 Unitree Go2 四足机器人仿真验证记录。两部分内容：
 

@@ -146,9 +146,9 @@ unitree_rl_lab 用旧的 `RslRlPpoActorCriticCfg` 写法，而环境里是 rsl-r
 
 ```bash
 cd ~/Workspace/unitree_rl_lab
-git apply ~/Workspace/unitee-sim/patches/unitree_rl_lab/0001-rsl_rl-5x-shim-and-go2-urdf.patch
+git apply ~/Workspace/isaac-go2/patches/unitree_rl_lab/0001-rsl_rl-5x-shim-and-go2-urdf.patch
 
-P=~/Workspace/unitee-sim/patches/unitree_rl_lab
+P=~/Workspace/isaac-go2/patches/unitree_rl_lab
 G=source/unitree_rl_lab/unitree_rl_lab/tasks/locomotion/robots/go2
 # 课程修复 + 台阶任务 + 师生蒸馏任务
 cp $P/curriculum_fix.py $P/velocity_stairs_env_cfg.py \

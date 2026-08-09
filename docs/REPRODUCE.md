@@ -5,16 +5,16 @@
 
 ```bash
 cd ~/Workspace/unitree_rl_lab
-git apply ~/Workspace/unitee-sim/patches/unitree_rl_lab/0001-rsl_rl-5x-shim-and-go2-urdf.patch
+git apply ~/Workspace/isaac-go2/patches/unitree_rl_lab/0001-rsl_rl-5x-shim-and-go2-urdf.patch
 
-P=~/Workspace/unitee-sim/patches/unitree_rl_lab
+P=~/Workspace/isaac-go2/patches/unitree_rl_lab
 G=source/unitree_rl_lab/unitree_rl_lab/tasks/locomotion/robots/go2
 cp $P/curriculum_fix.py $P/velocity_stairs_env_cfg.py $P/velocity_stairs_teacher_env_cfg.py \
    $P/agents_stairs.py $P/velocity_fast_env_cfg.py $P/agents_fast.py $G/
 cp $P/go2_tasks__init__.py $G/__init__.py
 mkdir -p scripts/bridge
 cp $P/eval_protocol.py $P/speed_sweep.py $P/play_track.py scripts/rsl_rl/
-cp ~/Workspace/unitee-sim/patches/bridge/*.py scripts/bridge/
+cp ~/Workspace/isaac-go2/patches/bridge/*.py scripts/bridge/
 ```
 
 每次运行前：
@@ -160,7 +160,7 @@ conda install -y -c conda-forge compilers cmake ninja make pkg-config \
 
 git clone -b ros2-community https://github.com/wuyi2121/SCAN-Planner.git
 cd SCAN-Planner
-git apply ~/Workspace/unitee-sim/patches/scan_planner/0001-ros2-humble-conda-forge-build.patch
+git apply ~/Workspace/isaac-go2/patches/scan_planner/0001-ros2-humble-conda-forge-build.patch
 colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$CONDA_PREFIX" -DPython3_EXECUTABLE="$CONDA_PREFIX/bin/python" \
   -DPython3_ROOT_DIR="$CONDA_PREFIX" -DPython3_FIND_STRATEGY=LOCATION
