@@ -119,6 +119,7 @@ class RobotAllTerrainEnvCfg(RobotEnvCfg):
         super().__post_init__()
         self.scene.terrain.terrain_generator = ALL_TERRAIN_CFG
         self.scene.terrain.max_init_terrain_level = 0
+
         self.observations.policy.history_length = 1
         self.episode_length_s = 30.0
         self.actions.JointPositionAction.scale = 0.25
